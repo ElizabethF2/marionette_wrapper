@@ -4,19 +4,25 @@ from marionette_driver.keys import Keys
 from marionette_driver import errors
 import time, os, signal, socket, json
 
-_CLIENT = None
-_WRAPPED_CLIENT = None
+DEFAULT_MARIONETTE_PORT = 2828
 
-_PASSTHROUGH_FUNCS = ('navigate', 'execute_script', 'get_url', 'find_element', 'find_elements', 'get_cookies', 'delete_all_cookies', 'switch_to_alert', 'page_source')
+_PASSTHROUGH_FUNCS = (
+  'navigate', 'execute_script', 'get_url', 'find_element', 'find_elements',
+  'get_cookies', 'delete_all_cookies', 'switch_to_alert', 'page_source',
+)
 
 DEFAULT_INTERVAL = 0.2
+
+_cached_clients = {}
+_cached_procs = {}
 
 class Timeout(Exception):
   pass
 
 class ClientWrapper(object):
-  def __init__(self, client):
+  def __init__(self, client, port):
     self.client = client
+    self.port = port
 
   def __getattr__(self, name):
     return getattr(self.client, name)
@@ -96,14 +102,37 @@ class ClientWrapper(object):
     return elems[offset]
 
   def enter_text_in_box(self, text, selector):
-    self.client.find_element(By.CSS_SELECTOR, selector).tap()
+    self.client.find_element(By.CSS_SELECTOR, selector).click()
     self.send_keys(text)
 
   def send_keys(self, keys):
     ActionSequence(self.client, "key", '').send_keys(keys).perform()
 
-  def quit(self, sig = signal.SIGINT):
-    os.kill(self.client.process_id, sig)
+  def quit(self, sig = None):
+    if sig is None:
+      sig = getattr(signal, 'CTRL_C_EVENT', signal.SIGINT)
+    last = None
+    while True:
+      try:
+        current = self.client.current_window_handle
+      except (OSError, errors.MarionetteException) as exc:
+        os.kill(self.client.process_id, sig)
+        break
+      if current == last:
+        os.kill(self.client.process_id, sig)
+        break
+      last = current
+      self.client.close()
+    _cached_clients.pop(self.port)
+    if proc := _cached_procs.pop(self.port, None):
+      proc.wait()
+    else:
+      while True:
+        time.sleep(DEFAULT_INTERVAL)
+        try:
+          os.kill(self.client.process_id, sig)
+        except (ProcessLookupError, OSError):
+          break
 
   def is_tor(self):
     # _CLIENT.navigate('https://check.torproject.org/')
@@ -116,31 +145,128 @@ class ClientWrapper(object):
 
   def get_json(self, url):
     self.navigate(url)
-    return json.loads(self.get_json_from_page_source(self.page_source))
+    try:
+      return json.loads(self.get_json_from_page_source(self.page_source))
+    except ValueError:
+      self.wait_for_element('#rawdata-tab').click()
+      return json.loads(self.wait_for_element('.data').text)
 
-  def navigate_async(self, url, interval=0.1):
+  def navigate(self, url, interval=DEFAULT_INTERVAL):
+    while True:
+      try:
+        self.client.navigate(url)
+        break
+      except errors.TimeoutException:
+        time.sleep(interval)
+
+  def navigate_async(self, url, interval=DEFAULT_INTERVAL):
     eurl = json.dumps(url)
     self.execute_script(f'window.location={eurl};')
 
 
-def get_or_create_client(require_tor = None):
-  global _CLIENT, _WRAPPED_CLIENT
-  if _CLIENT is None:
-    _CLIENT = Marionette('localhost', port=2828)
+def start_firefox_with_marionette():
+  import shutil, subprocess
+  firefox = shutil.which('firefox')
+  if not firefox:
+    return None
+  kwargs = {
+    'stdout': subprocess.DEVNULL,
+    'stderr': subprocess.DEVNULL,
+    'stdin': subprocess.DEVNULL,
+  }
+  if hasattr(subprocess, 'DETACHED_PROCESS'):
+    kwargs['creationflags'] = subprocess.DETACHED_PROCESS
+  else:
+    kwargs['start_new_session'] = True
+  return subprocess.Popen((firefox, '--marionette'), **kwargs)
+
+def _get_or_create_client_internal(port = DEFAULT_MARIONETTE_PORT,
+                                   require_tor = None,
+                                   auto_start_firefox = True,
+                                   create = True):
+  client = _cached_clients.get(port)
+  if client is None:
+    if not create:
+      return None
+    client = Marionette('localhost', port = port)
+    _cached_clients[port] = client
+  wrapped_client = ClientWrapper(client, port)
+  if not client.session:
     error_shown = False
     while True:
       try:
-        _CLIENT.start_session()
+        client.start_session()
         break
       except socket.timeout:
-        if not error_shown:
+        proc = start_firefox_with_marionette() if auto_start_firefox else None
+        if proc:
+          _cached_procs[port] = proc
+        elif not proc and not error_shown:
           print('Please start a marionette enabled browser')
           error_shown = True
 
-    _CLIENT.set_pref('dom.webdriver.enabled', False)
-    _WRAPPED_CLIENT = ClientWrapper(_CLIENT)
+    client.set_pref('dom.webdriver.enabled', False)
+    client.set_pref('useAutomationExtension', False)
 
     if require_tor is not None:
       assert require_tor == _WRAPPED_CLIENT.is_tor()
 
-  return _WRAPPED_CLIENT
+  return wrapped_client
+
+
+def get_or_create_client(port = DEFAULT_MARIONETTE_PORT,
+                         require_tor = None,
+                         auto_start_firefox = True):
+  return _get_or_create_client_internal(port = port,
+                                        require_tor = require_tor,
+                                        auto_start_firefox = auto_start_firefox,
+                                        create = True)
+
+def get_client(port = DEFAULT_MARIONETTE_PORT, require_tor = None):
+  return _get_or_create_client_internal(port = port,
+                                        require_tor = require_tor,
+                                        create = False)
+
+def ensure_client_stopped(port = DEFAULT_MARIONETTE_PORT, require_tor = None):
+  client = get_client(port = port, require_tor = require_tor)
+  if client:
+    client.quit()
+
+def restart_client(port = DEFAULT_MARIONETTE_PORT,
+                   require_tor = None,
+                   auto_start_firefox = True):
+  ensure_client_stopped(port = port)
+  if auto_start_firefox:
+    _cached_procs[port] = start_firefox_with_marionette()
+  return get_or_create_client(port = port,
+                              require_tor = require_tor,
+                              auto_start_firefox = auto_start_firefox)
+
+class Session():
+  def __init__(self,
+               private = True,
+               port = DEFAULT_MARIONETTE_PORT,
+               close_on_exception = False,
+               auto_start_firefox = True):
+    while True:
+      try:
+        self.client = get_or_create_client(
+          port = port,
+          auto_start_firefox = auto_start_firefox
+        )
+        self.old_window_handle = self.client.current_window_handle
+        break
+      except errors.NoSuchWindowException:
+        continue
+    self.window = self.client.open('window', False, private)
+    self.client.switch_to_window(self.window['handle'], False)
+    self.close_on_exception = close_on_exception
+
+  def __enter__(self):
+    return self.client
+
+  def __exit__(self, exc_type, exc_value, exc_traceback):
+    if not exc_type or self.close_on_exception:
+      self.client.switch_to_window(self.window['handle'], False)
+      self.client.close()
+      self.client.switch_to_window(self.old_window_handle, False)
