@@ -178,7 +178,9 @@ def start_firefox_with_marionette():
     kwargs['creationflags'] = subprocess.DETACHED_PROCESS
   else:
     kwargs['start_new_session'] = True
-  return subprocess.Popen((firefox, '--marionette'), **kwargs)
+  return subprocess.Popen((
+    firefox, '--marionette', '--remote-allow-system-access',
+  ), **kwargs)
 
 def _get_or_create_client_internal(port = DEFAULT_MARIONETTE_PORT,
                                    require_tor = None,
