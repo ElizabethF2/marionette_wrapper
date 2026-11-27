@@ -110,7 +110,7 @@ class ClientWrapper(object):
 
   def quit(self, sig = None):
     if sig is None:
-      sig = getattr(signal, 'CTRL_C_EVENT', signal.SIGINT)
+      sig = getattr(signal, 'CTRL_C_EVENT', signal.SIGHUP)
     last = None
     while True:
       try:
@@ -133,6 +133,16 @@ class ClientWrapper(object):
           os.kill(self.client.process_id, sig)
         except (ProcessLookupError, OSError):
           break
+    # try:
+    #   with open('/proc/' + str(self.client.process_id) + '/stat', 'r') as f:
+    #     ppid = int(f.read().split()[3])
+    # except (OSError, IndexError, ValueError):
+    #   ppid = None
+    while os.path.isdir('/proc/' + str(self.client.process_id)):
+      time.sleep(DEFAULT_INTERVAL)
+    # while ppid and os.path.isdir('/proc/' + str(ppid)):
+    #   time.sleep(DEFAULT_INTERVAL)
+    time.sleep(15) # HACK HACK HACK
 
   def is_tor(self):
     # _CLIENT.navigate('https://check.torproject.org/')
@@ -173,6 +183,11 @@ def start_firefox_with_marionette():
     'stdout': subprocess.DEVNULL,
     'stderr': subprocess.DEVNULL,
     'stdin': subprocess.DEVNULL,
+    'env': dict(os.environ) | {
+      'MOZ_REMOTE_ALLOW_SYSTEM_ACCESS': '1',
+      'MOZ_DISABLE_SAFE_MODE_KEY': '1',
+      'MOZ_DISABLE_AUTO_SAFE_MODE': '1',
+    },
   }
   if hasattr(subprocess, 'DETACHED_PROCESS'):
     kwargs['creationflags'] = subprocess.DETACHED_PROCESS
@@ -200,6 +215,9 @@ def _get_or_create_client_internal(port = DEFAULT_MARIONETTE_PORT,
         client.start_session()
         break
       except socket.timeout:
+        if auto_start_firefox and port in _cached_procs:
+          _cached_procs[port].terminate()
+          time.sleep(20) # HACK HACK HACK
         proc = start_firefox_with_marionette() if auto_start_firefox else None
         if proc:
           _cached_procs[port] = proc
