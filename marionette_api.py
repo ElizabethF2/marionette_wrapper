@@ -142,7 +142,7 @@ class ClientWrapper(object):
       time.sleep(DEFAULT_INTERVAL)
     # while ppid and os.path.isdir('/proc/' + str(ppid)):
     #   time.sleep(DEFAULT_INTERVAL)
-    time.sleep(15) # HACK HACK HACK
+    # time.sleep(15) # HACK HACK HACK
 
   def is_tor(self):
     # _CLIENT.navigate('https://check.torproject.org/')
@@ -217,7 +217,7 @@ def _get_or_create_client_internal(port = DEFAULT_MARIONETTE_PORT,
       except socket.timeout:
         if auto_start_firefox and port in _cached_procs:
           _cached_procs[port].terminate()
-          time.sleep(20) # HACK HACK HACK
+          # time.sleep(20) # HACK HACK HACK
         proc = start_firefox_with_marionette() if auto_start_firefox else None
         if proc:
           _cached_procs[port] = proc
