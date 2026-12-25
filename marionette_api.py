@@ -33,7 +33,10 @@ class ClientWrapper(object):
   def try_find_element(self, selector, offset = 0):
     elements = self.try_find_elements(selector)
     if len(elements) > offset:
-      return elements[offset]
+      try:
+        return elements[offset]
+      except KeyError:
+        pass
 
   def wait_for_elements(self, selector, interval=DEFAULT_INTERVAL, min_count=1, visible=True, timeout=None, except_on_timeout=False):
     if timeout:
